@@ -3,30 +3,12 @@ service cloud.firestore {
   match /databases/{database}/documents {
     match /entries/{itemId} {
       allow read: if true;
-      allow create, update: if isValidEntry();
-      allow delete: if true;
+      allow write: if false;
     }
 
     match /custom/{itemId} {
       allow read: if true;
-      allow create, update: if isValidCustom();
-      allow delete: if true;
+      allow write: if false;
     }
-  }
-
-  function isValidEntry() {
-    let data = request.resource.data;
-    return data.keys().hasOnly(['price', 'note', 'updated'])
-      && (!('price' in data) || (data.price is number && data.price >= 0 && data.price <= 999999999999))
-      && (!('note' in data) || (data.note is string && data.note.size() <= 120))
-      && (!('updated' in data) || data.updated is number);
-  }
-
-  function isValidCustom() {
-    let data = request.resource.data;
-    return data.keys().hasOnly(['name', 'en', 'cat'])
-      && data.name is string && data.name.size() > 0 && data.name.size() <= 60
-      && (!('en' in data) || (data.en is string && data.en.size() <= 80))
-      && data.cat is string && data.cat.size() <= 20;
   }
 }

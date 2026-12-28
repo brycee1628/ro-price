@@ -14,15 +14,8 @@
         <div>
           <h1>擺攤價格表</h1>
           <p id="summary">載入中…</p>
-          <p id="syncStatus" class="sync">正在連線共用資料…</p>
+          <p id="syncStatus" class="sync">正在載入市場資料…</p>
         </div>
-      </div>
-      <div class="actions">
-        <button type="button" class="btn primary" id="addBtn">＋ 新增物品</button>
-        <button type="button" class="btn" id="exportBtn">匯出 CSV</button>
-        <button type="button" class="btn" id="importBtn">匯入 CSV</button>
-        <input type="file" id="importFile" accept=".csv,text/csv" hidden>
-        <button type="button" class="btn ghost danger" id="clearBtn">清除價格</button>
       </div>
     </div>
   </header>
@@ -32,14 +25,14 @@
       <div class="toolbar-row">
         <label class="search">
           <span class="sr-only">搜尋物品</span>
-          <input type="search" id="search" placeholder="搜尋中文、英文名稱或物品 ID（按 / 快速搜尋）" autocomplete="off">
+          <input type="search" id="search" placeholder="搜尋名稱、物品 ID、城鎮或座標（按 / 快速搜尋）" autocomplete="off">
         </label>
         <label class="select">
           <span class="sr-only">狀態</span>
           <select id="status">
             <option value="all">全部狀態</option>
-            <option value="priced">已填價格</option>
-            <option value="unpriced">未填價格</option>
+            <option value="priced">已有價格</option>
+            <option value="unpriced">尚無價格</option>
             <option value="fav">我的收藏</option>
             <option value="custom">自訂物品</option>
           </select>
@@ -56,7 +49,7 @@
         </label>
       </div>
       <div class="tabs" id="tabs" role="tablist" aria-label="物品分類"></div>
-      <p class="hint">價格、備註和自訂物品會即時同步給所有人。收藏只存在你自己的瀏覽器。價格可直接輸入數字，也支援 <kbd>50k</kbd>、<kbd>1.5m</kbd>、<kbd>30萬</kbd>、<kbd>1億</kbd>。輸入後按 Enter 跳到下一項。</p>
+      <p class="hint">價格、備註與攤位都來自市場資料，僅供查看。點物品下方的「查看攤位」可展開城鎮與座標。收藏只存在你自己的瀏覽器。</p>
     </section>
 
     <section class="list" aria-label="物品列表">
@@ -71,42 +64,15 @@
       <div id="rows"></div>
       <div class="empty" id="empty" hidden>
         <p>找不到符合條件的物品。</p>
-        <button type="button" class="btn" id="emptyAdd">新增為自訂物品</button>
       </div>
     </section>
   </main>
 
-  <dialog id="addDialog">
-    <form id="addForm" method="dialog">
-      <h2>新增自訂物品</h2>
-      <label>物品名稱
-        <input name="name" required maxlength="60" placeholder="例如：+7 天使髮圈">
-      </label>
-      <label>英文名稱（選填）
-        <input name="en" maxlength="80">
-      </label>
-      <label>分類
-        <select name="cat" id="addCat"></select>
-      </label>
-      <label>價格（選填）
-        <input name="price" placeholder="例如：2.5m">
-      </label>
-      <label>備註（選填）
-        <input name="note" maxlength="120">
-      </label>
-      <p class="form-error" id="addError" role="alert"></p>
-      <div class="dialog-actions">
-        <button type="button" class="btn" id="cancelAdd">取消</button>
-        <button type="submit" class="btn primary">新增</button>
-      </div>
-    </form>
-  </dialog>
-
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
-
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="items.js"></script>
+  <script src="names.js"></script>
+  <script src="stalls.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
