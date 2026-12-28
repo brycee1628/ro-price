@@ -1,5 +1,7 @@
 (() => {
-  const STORE_KEY = 'ro-prere-prices-v1';
+  const OLD_STORE_KEY = 'ro-prere-prices-v1';
+  const CACHE_KEY = 'ro-prere-shared-cache-v1';
+  const FAV_KEY = 'ro-prere-favs-v1';
   const CATEGORIES = ['卡片', 'MVP卡片', '武器', '防具', '頭飾', '飾品', '消耗品', '材料', '其他'];
   const $ = (id) => document.getElementById(id);
 
@@ -10,42 +12,281 @@
     return a.cat === '武器' || a.cat === '防具' ? Number(a.id) - Number(b.id) : 0;
   });
 
-  let state = load();
-  const view = { q: '', cat: '全部', status: 'all', sort: 'default' };
+  firebase.initializeApp({
+    apiKey: 'AIzaSyBrDXAdnt4vFEZgbaXL_CVsEk0ZfTk0lQw',
+    authDomain: 'ro-price-brycee1628.firebaseapp.com',
+    projectId: 'ro-price-brycee1628',
+    storageBucket: 'ro-price-brycee1628.firebasestorage.app',
+    messagingSenderId: '985276490353',
+    appId: '1:985276490353:web:2caccba6ea83e97534b1d0',
+  });
+  const db = firebase.firestore();
+  db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
 
-  function load() {
+  let favs = loadFavs();
+  let state = loadCache();
+  const view = { q: '', cat: '全部', status: 'all', sort: 'default' };
+  const remote = { entries: null, custom: null };
+  const noteTimers = new Map();
+  let pendingRender = false;
+  let migrated = false;
+  let writing = 0;
+
+  function loadFavs() {
     try {
-      const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
-      return {
-        entries: raw.entries && typeof raw.entries === 'object' ? raw.entries : {},
-        custom: Array.isArray(raw.custom) ? raw.custom : [],
-      };
+      const raw = JSON.parse(localStorage.getItem(FAV_KEY) || '[]');
+      if (Array.isArray(raw)) return new Set(raw.map(String));
+    } catch {}
+    try {
+      const old = JSON.parse(localStorage.getItem(OLD_STORE_KEY) || '{}');
+      const ids = Object.entries(old.entries || {}).filter(([, e]) => e && e.fav).map(([id]) => String(id));
+      return new Set(ids);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveFavs() {
+    localStorage.setItem(FAV_KEY, JSON.stringify([...favs]));
+  }
+
+  function loadCache() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CACHE_KEY) || localStorage.getItem(OLD_STORE_KEY) || '{}');
+      return normalizeState(raw);
     } catch {
       return { entries: {}, custom: [] };
     }
   }
 
-  function save() {
+  function saveCache() {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
-    } catch {
-      toast('無法儲存到瀏覽器，請匯出 CSV 備份');
+      localStorage.setItem(CACHE_KEY, JSON.stringify({
+        entries: sharedEntries(),
+        custom: state.custom,
+      }));
+    } catch {}
+  }
+
+  function normalizeState(raw) {
+    const custom = Array.isArray(raw.custom) ? raw.custom.filter((c) => c && c.id && c.name) : [];
+    const entries = {};
+    for (const [id, e] of Object.entries(raw.entries && typeof raw.entries === 'object' ? raw.entries : {})) {
+      const next = {};
+      if (typeof e?.price === 'number') next.price = e.price;
+      if (e?.note) next.note = String(e.note);
+      if (e?.updated) next.updated = e.updated;
+      if (favs.has(String(id))) next.fav = true;
+      if (next.price != null || next.note || next.fav) entries[id] = next;
     }
+    for (const id of favs) {
+      entries[id] = { ...(entries[id] || {}), fav: true };
+    }
+    return { entries, custom };
+  }
+
+  function sharedEntries() {
+    const out = {};
+    for (const [id, e] of Object.entries(state.entries)) {
+      const next = {};
+      if (typeof e.price === 'number') next.price = e.price;
+      if (e.note) next.note = e.note;
+      if (e.updated) next.updated = e.updated;
+      if (next.price != null || next.note) out[id] = next;
+    }
+    return out;
+  }
+
+  function setSync(text, kind = '') {
+    const el = $('syncStatus');
+    el.textContent = text;
+    el.className = `sync${kind ? ` ${kind}` : ''}`;
   }
 
   const allItems = () => [...state.custom.map((c) => ({ ...c, custom: true })), ...builtin];
   const entry = (id) => state.entries[id] || {};
   const hasPrice = (id) => typeof entry(id).price === 'number';
 
-  function update(id, patch, touch = true) {
+  function applyFavs() {
+    for (const id of Object.keys(state.entries)) {
+      if (favs.has(id)) state.entries[id].fav = true;
+      else delete state.entries[id].fav;
+      if (state.entries[id].price == null && !state.entries[id].note && !state.entries[id].fav) {
+        delete state.entries[id];
+      }
+    }
+    for (const id of favs) state.entries[id] = { ...(state.entries[id] || {}), fav: true };
+  }
+
+  function isEditing() {
+    const el = document.activeElement;
+    return !!(el && (el.classList.contains('price-input') || el.classList.contains('note-input')));
+  }
+
+  function scheduleRender() {
+    if (isEditing()) {
+      pendingRender = true;
+      renderSummary();
+      return;
+    }
+    pendingRender = false;
+    render();
+  }
+
+  function update(id, patch, touch = true, persist = true) {
     const next = { ...entry(id), ...patch };
     if (touch) next.updated = Date.now();
     if (next.price == null) delete next.price;
     if (!next.note) delete next.note;
-    if (!next.fav) delete next.fav;
+    if (patch.fav === true) favs.add(id);
+    if (patch.fav === false) favs.delete(id);
+    if (favs.has(id)) next.fav = true;
+    else delete next.fav;
     if (next.price == null && !next.note && !next.fav) delete state.entries[id];
     else state.entries[id] = next;
-    save();
+    saveFavs();
+    saveCache();
+    if (persist && ('price' in patch || 'note' in patch)) persistEntry(id);
+  }
+
+  async function persistEntry(id) {
+    const e = entry(id);
+    const payload = {};
+    if (typeof e.price === 'number') payload.price = e.price;
+    if (e.note) payload.note = e.note;
+    if (e.updated) payload.updated = e.updated;
+    writing++;
+    setSync('正在同步…');
+    try {
+      const ref = db.collection('entries').doc(id);
+      if (payload.price == null && !payload.note) await ref.delete();
+      else await ref.set(payload);
+      setSync(writing > 1 ? '正在同步…' : '已同步 · 所有人共用同一份價格', 'ok');
+    } catch (err) {
+      console.error(err);
+      setSync('同步失敗，變更暫存在這台裝置', 'err');
+      toast('無法同步到雲端，請稍後再試');
+    } finally {
+      writing = Math.max(0, writing - 1);
+    }
+  }
+
+  async function persistCustom(item) {
+    writing++;
+    setSync('正在同步…');
+    try {
+      await db.collection('custom').doc(item.id).set({
+        name: item.name,
+        en: item.en || '',
+        cat: item.cat,
+      });
+      setSync('已同步 · 所有人共用同一份價格', 'ok');
+    } catch (err) {
+      console.error(err);
+      setSync('同步失敗，變更暫存在這台裝置', 'err');
+      toast('無法同步自訂物品');
+    } finally {
+      writing = Math.max(0, writing - 1);
+    }
+  }
+
+  async function deleteCustomRemote(id) {
+    writing++;
+    try {
+      await db.collection('custom').doc(id).delete();
+      await db.collection('entries').doc(id).delete();
+    } catch (err) {
+      console.error(err);
+      toast('刪除同步失敗');
+    } finally {
+      writing = Math.max(0, writing - 1);
+    }
+  }
+
+  function applyRemote() {
+    if (!remote.entries || !remote.custom) return;
+    state.custom = remote.custom;
+    state.entries = {};
+    for (const [id, e] of Object.entries(remote.entries)) {
+      state.entries[id] = { ...e };
+    }
+    applyFavs();
+    saveCache();
+    scheduleRender();
+    if (!writing) setSync('已同步 · 所有人共用同一份價格', 'ok');
+  }
+
+  async function migrateLocalIfNeeded() {
+    if (migrated || !remote.entries || !remote.custom) return;
+    migrated = true;
+    const remoteEmpty = Object.keys(remote.entries).length === 0 && remote.custom.length === 0;
+    if (!remoteEmpty) return;
+    let old;
+    try {
+      old = JSON.parse(localStorage.getItem(OLD_STORE_KEY) || 'null');
+    } catch {
+      old = null;
+    }
+    if (!old) return;
+    const batch = db.batch();
+    let ops = 0;
+    for (const item of Array.isArray(old.custom) ? old.custom : []) {
+      if (!item?.id || !item?.name) continue;
+      batch.set(db.collection('custom').doc(String(item.id)), {
+        name: String(item.name).slice(0, 60),
+        en: String(item.en || '').slice(0, 80),
+        cat: CATEGORIES.includes(item.cat) ? item.cat : '其他',
+      });
+      ops++;
+    }
+    for (const [id, e] of Object.entries(old.entries || {})) {
+      const payload = {};
+      if (typeof e?.price === 'number') payload.price = e.price;
+      if (e?.note) payload.note = String(e.note).slice(0, 120);
+      if (e?.updated) payload.updated = e.updated;
+      if (payload.price == null && !payload.note) continue;
+      batch.set(db.collection('entries').doc(String(id)), payload);
+      ops++;
+    }
+    if (!ops) return;
+    try {
+      await batch.commit();
+      toast('已把本機價格上傳成共用資料');
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function startSync() {
+    db.collection('entries').onSnapshot((snap) => {
+      const entries = {};
+      snap.forEach((doc) => {
+        const e = doc.data() || {};
+        const next = {};
+        if (typeof e.price === 'number') next.price = e.price;
+        if (e.note) next.note = String(e.note);
+        if (e.updated) next.updated = e.updated;
+        if (next.price != null || next.note) entries[doc.id] = next;
+      });
+      remote.entries = entries;
+      applyRemote();
+      migrateLocalIfNeeded();
+    }, (err) => {
+      console.error(err);
+      setSync('無法連線共用資料，目前顯示本機快取', 'err');
+    });
+
+    db.collection('custom').onSnapshot((snap) => {
+      remote.custom = snap.docs.map((doc) => {
+        const c = doc.data() || {};
+        return { id: doc.id, name: c.name || '', en: c.en || '', cat: c.cat || '其他' };
+      });
+      applyRemote();
+      migrateLocalIfNeeded();
+    }, (err) => {
+      console.error(err);
+      setSync('無法連線共用資料，目前顯示本機快取', 'err');
+    });
   }
 
   // ---------- 價格格式 ----------
@@ -56,7 +297,6 @@
     億: 1e8, 亿: 1e8,
   };
 
-  // 回傳 null（空白）、數字，或 undefined（格式錯誤）
   function parsePrice(text) {
     let s = String(text ?? '').normalize('NFKC').trim().toLowerCase();
     s = s.replace(/[,\s]/g, '').replace(/(zeny|z)$/, '');
@@ -86,7 +326,6 @@
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  // ---------- 篩選與排序 ----------
   function matches(item, ignoreCat = false) {
     if (!ignoreCat && view.cat !== '全部' && item.cat !== view.cat) return false;
     const e = entry(item.id);
@@ -121,7 +360,6 @@
     return list;
   }
 
-  // ---------- 畫面 ----------
   function renderSummary() {
     const items = allItems();
     const priced = items.filter((i) => hasPrice(i.id)).length;
@@ -178,7 +416,6 @@
     renderSummary();
   }
 
-  // ---------- 事件 ----------
   const rows = $('rows');
 
   rows.addEventListener('input', (ev) => {
@@ -194,26 +431,34 @@
       if (v === undefined) { short.textContent = '價格格式不正確'; return; }
       short.textContent = v == null ? '' : shortPrice(v);
     } else if (t.classList.contains('note-input')) {
-      update(id, { note: t.value });
+      update(id, { note: t.value }, true, false);
       refreshRow(row);
+      clearTimeout(noteTimers.get(id));
+      noteTimers.set(id, setTimeout(() => persistEntry(id), 400));
     }
   });
 
   rows.addEventListener('focusout', (ev) => {
     const t = ev.target;
-    if (!t.classList.contains('price-input')) return;
-    const row = t.closest('.row');
-    const v = parsePrice(t.value);
-    if (v !== undefined && (entry(row.dataset.id).price ?? null) !== v) {
-      update(row.dataset.id, { price: v });
-      refreshRow(row);
+    if (t.classList.contains('price-input')) {
+      const row = t.closest('.row');
+      const v = parsePrice(t.value);
+      if (v !== undefined && (entry(row.dataset.id).price ?? null) !== v) {
+        update(row.dataset.id, { price: v });
+        refreshRow(row);
+      }
+      const e = entry(row.dataset.id);
+      t.classList.remove('invalid');
+      t.value = e.price != null ? fmt(e.price) : '';
+      const short = row.querySelector('.short');
+      short.classList.remove('err');
+      short.textContent = e.price != null ? shortPrice(e.price) : '';
+    } else if (t.classList.contains('note-input')) {
+      const id = t.closest('.row').dataset.id;
+      clearTimeout(noteTimers.get(id));
+      persistEntry(id);
     }
-    const e = entry(row.dataset.id);
-    t.classList.remove('invalid');
-    t.value = e.price != null ? fmt(e.price) : '';
-    const short = row.querySelector('.short');
-    short.classList.remove('err');
-    short.textContent = e.price != null ? shortPrice(e.price) : '';
+    if (pendingRender) scheduleRender();
   });
 
   rows.addEventListener('focusin', (ev) => {
@@ -241,10 +486,13 @@
       if (view.status === 'fav') render();
     } else if (ev.target.classList.contains('del')) {
       const item = state.custom.find((c) => c.id === id);
-      if (!item || !confirm(`確定刪除「${item.name}」？`)) return;
+      if (!item || !confirm(`確定刪除「${item.name}」？這會從共用清單移除。`)) return;
       state.custom = state.custom.filter((c) => c.id !== id);
       delete state.entries[id];
-      save();
+      favs.delete(id);
+      saveFavs();
+      saveCache();
+      deleteCustomRemote(id);
       render();
       toast('已刪除物品');
     }
@@ -272,7 +520,6 @@
     }
   });
 
-  // ---------- 新增物品 ----------
   const dialog = $('addDialog');
   const form = $('addForm');
   $('addCat').innerHTML = CATEGORIES.map((c) => `<option>${c}</option>`).join('');
@@ -292,7 +539,7 @@
   $('emptyAdd').addEventListener('click', () => openAdd($('search').value.trim()));
   $('cancelAdd').addEventListener('click', () => dialog.close());
 
-  form.addEventListener('submit', (ev) => {
+  form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = form.elements;
     const name = f.name.value.trim();
@@ -301,7 +548,8 @@
     if (price === undefined) { $('addError').textContent = '價格格式不正確，例如 150000、150k 或 15萬'; return; }
     const item = { id: newId(), name, en: f.en.value.trim(), cat: f.cat.value };
     state.custom.unshift(item);
-    save();
+    saveCache();
+    await persistCustom(item);
     const note = f.note.value.trim();
     if (price != null || note) update(item.id, { price, note });
     dialog.close();
@@ -312,7 +560,6 @@
     toast(`已新增「${name}」`);
   });
 
-  // ---------- CSV ----------
   const HEADERS = ['物品ID', '分類', '物品名稱', '英文名稱', '價格', '備註', '收藏', '更新時間'];
   const csvCell = (v) => {
     const s = String(v ?? '');
@@ -358,7 +605,7 @@
     return out.filter((r) => r.some((x) => x.trim()));
   }
 
-  function importCSV(text) {
+  async function importCSV(text) {
     const data = parseCSV(text);
     if (!data.length) { toast('CSV 是空的'); return; }
     const head = data[0].map((h) => h.trim());
@@ -377,6 +624,8 @@
     const byId = new Map(items.map((i) => [i.id, i]));
     const byName = new Map(items.map((i) => [i.name, i]));
     let updated = 0, added = 0, skipped = 0;
+    const customWrites = [];
+    const entryWrites = [];
 
     for (const r of body) {
       const name = get(r, 'name');
@@ -389,13 +638,18 @@
         item = { id: newId(), name, en: get(r, 'en'), cat };
         state.custom.push(item);
         byName.set(name, item);
+        customWrites.push(item);
         added++;
       }
       const prev = entry(item.id);
       const next = { ...prev };
       if (idx.price >= 0) next.price = price;
       if (idx.note >= 0) next.note = get(r, 'note');
-      if (idx.fav >= 0) next.fav = /^(是|y|yes|1|true|★)$/i.test(get(r, 'fav'));
+      if (idx.fav >= 0) {
+        next.fav = /^(是|y|yes|1|true|★)$/i.test(get(r, 'fav'));
+        if (next.fav) favs.add(item.id);
+        else favs.delete(item.id);
+      }
       const changed = (prev.price ?? null) !== (next.price ?? null) || (prev.note || '') !== (next.note || '') || !!prev.fav !== !!next.fav;
       if (!changed) continue;
       if ((prev.price ?? null) !== (next.price ?? null) || (prev.note || '') !== (next.note || '')) next.updated = Date.now();
@@ -404,11 +658,22 @@
       if (!next.fav) delete next.fav;
       if (next.price == null && !next.note && !next.fav) delete state.entries[item.id];
       else state.entries[item.id] = next;
+      if ((prev.price ?? null) !== (next.price ?? null) || (prev.note || '') !== (next.note || '')) {
+        entryWrites.push(item.id);
+      }
       updated++;
     }
-    save();
+
+    saveFavs();
+    saveCache();
     render();
-    toast(`匯入完成：更新 ${updated} 項，新增 ${added} 項${skipped ? `，略過 ${skipped} 列` : ''}`);
+    try {
+      for (const item of customWrites) await persistCustom(item);
+      for (const id of entryWrites) await persistEntry(id);
+      toast(`匯入完成：更新 ${updated} 項，新增 ${added} 項${skipped ? `，略過 ${skipped} 列` : ''}`);
+    } catch {
+      toast('匯入已套用，但部分同步失敗');
+    }
   }
 
   $('importBtn').addEventListener('click', () => $('importFile').click());
@@ -419,15 +684,27 @@
     ev.target.value = '';
   });
 
-  $('clearBtn').addEventListener('click', () => {
-    if (!confirm('確定清除所有價格與備註？收藏和自訂物品會保留。')) return;
+  $('clearBtn').addEventListener('click', async () => {
+    if (!confirm('確定清除所有共用價格與備註？收藏會保留，所有人都會看到清除後的結果。')) return;
     for (const [id, e] of Object.entries(state.entries)) {
       if (e.fav) state.entries[id] = { fav: true };
       else delete state.entries[id];
     }
-    save();
+    saveCache();
     render();
-    toast('已清除所有價格與備註');
+    try {
+      const snap = await db.collection('entries').get();
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += 400) {
+        const batch = db.batch();
+        docs.slice(i, i + 400).forEach((doc) => batch.delete(doc.ref));
+        await batch.commit();
+      }
+      toast('已清除所有共用價格與備註');
+    } catch (err) {
+      console.error(err);
+      toast('清除同步失敗');
+    }
   });
 
   let toastTimer;
@@ -443,5 +720,7 @@
     if (document.activeElement?.classList.contains('price-input')) document.activeElement.blur();
   });
 
+  applyFavs();
   render();
+  startSync();
 })();

@@ -14,6 +14,7 @@
         <div>
           <h1>擺攤價格表</h1>
           <p id="summary">載入中…</p>
+          <p id="syncStatus" class="sync">正在連線共用資料…</p>
         </div>
       </div>
       <div class="actions">
@@ -55,7 +56,7 @@
         </label>
       </div>
       <div class="tabs" id="tabs" role="tablist" aria-label="物品分類"></div>
-      <p class="hint">價格可直接輸入數字，也支援 <kbd>50k</kbd>、<kbd>1.5m</kbd>、<kbd>30萬</kbd>、<kbd>1億</kbd>。輸入後按 Enter 跳到下一項，資料會自動存在這個瀏覽器。</p>
+      <p class="hint">價格、備註和自訂物品會即時同步給所有人。收藏只存在你自己的瀏覽器。價格可直接輸入數字，也支援 <kbd>50k</kbd>、<kbd>1.5m</kbd>、<kbd>30萬</kbd>、<kbd>1億</kbd>。輸入後按 Enter 跳到下一項。</p>
     </section>
 
     <section class="list" aria-label="物品列表">
@@ -103,6 +104,8 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="items.js"></script>
   <script src="app.js"></script>
 </body>
