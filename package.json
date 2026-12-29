@@ -1,0 +1,13 @@
+{
+  "name": "ro-price",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "login-market": "node scripts/login-market.mjs",
+    "update-market": "node scripts/update-market.mjs",
+    "seed-stalls": "node scripts/seed-stalls.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^24.15.0"
+  }
+}

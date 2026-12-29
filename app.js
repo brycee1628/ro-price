@@ -1,6 +1,6 @@
 (() => {
   const OLD_STORE_KEY = 'ro-prere-prices-v1';
-  const CACHE_KEY = 'ro-prere-shared-cache-v1';
+  const CACHE_KEY = 'ro-prere-shared-cache-v2';
   const FAV_KEY = 'ro-prere-favs-v1';
   const CATEGORIES = ['卡片', 'MVP卡片', '武器', '防具', '頭飾', '飾品', '消耗品', '材料', '其他'];
   const $ = (id) => document.getElementById(id);
@@ -8,7 +8,8 @@
   const builtin = window.RO_ITEMS.map(([cat, id, name, en]) => ({ id: String(id), cat, name, en, custom: false }));
   const ZH_NAMES = window.RO_ZH_NAMES && typeof window.RO_ZH_NAMES === 'object' ? window.RO_ZH_NAMES : {};
   const zhName = (item) => ZH_NAMES[item.id] || item.name;
-  const STALLS = window.RO_STALLS && typeof window.RO_STALLS === 'object' ? window.RO_STALLS : {};
+  let stallsMap = window.RO_STALLS && typeof window.RO_STALLS === 'object' ? window.RO_STALLS : {};
+  let marketMeta = null;
   const TOWN_ZH = {
     Prontera: '普隆德拉', Morocc: '夢羅克', Payon: '斐揚', Geffen: '吉芬', Izlude: '伊斯魯得',
     Alberta: '艾爾貝塔', 'Al De Baran': '朱諾', Aldebaran: '朱諾', Comodo: '克魔島',
@@ -37,7 +38,7 @@
   let favs = loadFavs();
   let state = loadCache();
   const view = { q: '', cat: '全部', status: 'all', sort: 'default' };
-  const remote = { entries: null, custom: null };
+  const remote = { entries: null, custom: null, stalls: null, meta: null };
 
   function loadFavs() {
     try {
@@ -60,7 +61,10 @@
   function loadCache() {
     try {
       const raw = JSON.parse(localStorage.getItem(CACHE_KEY) || localStorage.getItem(OLD_STORE_KEY) || '{}');
-      return normalizeState(raw);
+      const next = normalizeState(raw);
+      if (raw.stalls && typeof raw.stalls === 'object') stallsMap = raw.stalls;
+      if (raw.meta && typeof raw.meta === 'object') marketMeta = raw.meta;
+      return next;
     } catch {
       return { entries: {}, custom: [] };
     }
@@ -71,6 +75,8 @@
       localStorage.setItem(CACHE_KEY, JSON.stringify({
         entries: sharedEntries(),
         custom: state.custom,
+        stalls: stallsMap,
+        meta: marketMeta,
       }));
     } catch {}
   }
@@ -113,7 +119,7 @@
   const allItems = () => [...builtin, ...state.custom.map((c) => ({ ...c, name: zhName(c), custom: true }))];
   const entry = (id) => state.entries[id] || {};
   const hasPrice = (id) => typeof entry(id).price === 'number';
-  const stallsOf = (id) => Array.isArray(STALLS[id]) ? STALLS[id] : [];
+  const stallsOf = (id) => Array.isArray(stallsMap[id]) ? stallsMap[id] : [];
 
   function townName(stall) {
     return TOWN_ZH[stall.t] || TOWN_ZH[stall.m] || stall.t || stall.m || '未知地圖';
@@ -167,7 +173,8 @@
     applyFavs();
     saveCache();
     render();
-    setSync('已載入市場資料 · 僅供查看', 'ok');
+    const stamp = marketMeta?.updated ? fmtDate(marketMeta.updated) : '';
+    setSync(stamp ? `已載入市場資料 · ${stamp} 更新 · 僅供查看` : '已載入市場資料 · 僅供查看', 'ok');
   }
 
   function startSync() {
@@ -197,6 +204,30 @@
     }, (err) => {
       console.error(err);
       setSync('無法連線市場資料，目前顯示本機快取', 'err');
+    });
+
+    db.collection('stalls').onSnapshot((snap) => {
+      if (snap.empty) return;
+      const next = {};
+      snap.forEach((doc) => {
+        const list = doc.data()?.list;
+        if (Array.isArray(list) && list.length) next[doc.id] = list;
+      });
+      stallsMap = next;
+      remote.stalls = next;
+      saveCache();
+      render();
+    }, (err) => {
+      console.error(err);
+    });
+
+    db.collection('meta').doc('market').onSnapshot((doc) => {
+      marketMeta = doc.exists ? doc.data() : marketMeta;
+      remote.meta = marketMeta;
+      saveCache();
+      if (remote.entries && remote.custom) applyRemote();
+    }, (err) => {
+      console.error(err);
     });
   }
 
